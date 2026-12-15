@@ -1,0 +1,15 @@
+cntry,n_staff,n_settings,n_leaders,adjudication,in_main_analysis
+BFL,1143,164,158,fair,True
+CHL,741,143,160,fair,True
+COL,553,150,157,poor,True
+DEU,810,142,138,insufficient,False
+DNK,946,148,150,fair,True
+ESP,3576,489,481,good,True
+FIN,1386,204,204,good,True
+IRL,690,170,149,insufficient,False
+ISR,1153,291,285,good,True
+JPN,1283,189,189,fair,True
+MAR,954,428,429,good,True
+NOR,377,68,84,insufficient,False
+SWE,1219,208,197,good,True
+TUR,1289,265,267,good,True

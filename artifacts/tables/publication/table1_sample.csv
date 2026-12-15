@@ -1,0 +1,17 @@
+cntry,system,n_staff,n_settings,n_leaders,adjudication,in_main_analysis
+BFL,Belgium (Flemish Comm.),1143,164,158,fair,True
+CHL,Chile,741,143,160,fair,True
+COL,Colombia,553,150,157,poor,True
+DEU,Germany ‡,810,142,138,insufficient,False
+DNK,Denmark,946,148,150,fair,True
+ESP,Spain,3576,489,481,good,True
+FIN,Finland,1386,204,204,good,True
+IRL,Ireland ‡,690,170,149,insufficient,False
+ISR,Israel,1153,291,285,good,True
+JPN,Japan,1283,189,189,fair,True
+MAR,Morocco,954,428,429,good,True
+NOR,Norway ‡,377,68,84,insufficient,False
+SWE,Sweden,1219,208,197,good,True
+TUR,Türkiye,1289,265,267,good,True
+MAIN,Main analysis (11 systems),14243,2679,2677,,
+TOTAL,Total (14 systems),16120,3059,3048,,

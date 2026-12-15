@@ -1,0 +1,8 @@
+# Raw OECD files (download with scripts/download_data.py) and working folders
+/data/raw/
+/data/interim/
+**/.ipynb_checkpoints/
+**/__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store

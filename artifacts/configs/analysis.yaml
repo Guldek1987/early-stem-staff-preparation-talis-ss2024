@@ -1,0 +1,146 @@
+# =============================================================================
+# Analysis configuration: TALIS Starting Strong 2024, pre-primary (ISCED 02) staff
+# Article: "Preparation and professional development needs of pre-primary staff in
+#           STEM-related content areas, environmental education and digital technologies"
+# Item codes were verified against TALIS_Starting_Strong2024_PUF.xlsx
+# (sheets "Staff (ASG + BSG)" and "Leader (ALG + BLG)"); see dataset/variable_map.csv.
+# All variable names are lower-cased on loading.
+# =============================================================================
+
+paths:                                     # relative to the repository root
+  staff_file: data/raw/SSGINTS2.csv
+  leader_file: data/raw/SLGINTS2.csv
+  codebook_dir: data/raw/codebook
+  interim_dir: data/interim
+  output_dir: artifacts/tables
+  figures_dir: figures
+
+design:
+  country_var: cntry                       # CNTRY - education system
+  centre_var: idsetting                    # IDSETTING - ECEC setting
+  staff_id_var: idstaff
+  level_var: idpop                         # IDPOP: 1 = under-3 settings, 2 = ISCED 02
+  level_value_preprimary: 2
+  adjudication_var: adjrt24                # ADJRT24: 0 insufficient ... 3 good
+  staff_weight: staffwgt                   # STAFFWGT - staff final weight
+  staff_rep_prefix: srwgt                  # SRWGT1-92, Fay BRR
+  leader_weight: leaderwgt
+  leader_rep_prefix: lrwgt
+  fay_k: 0.5
+  min_cell_n: 30
+  min_cell_centres: 5
+
+countries:
+  BFL: Belgium (Flemish Comm.)
+  CHL: Chile
+  COL: Colombia
+  DNK: Denmark
+  FIN: Finland
+  DEU: Germany
+  IRL: Ireland
+  ISR: Israel
+  JPN: Japan
+  MAR: Morocco
+  NOR: Norway
+  ESP: Spain
+  SWE: Sweden
+  TUR: Türkiye
+
+expected:                                  # from the study protocol; checked in notebook 01
+  n_staff_preprimary: 16120
+  n_centres_preprimary: 3059
+  n_systems_preprimary: 14
+  n_leaders_preprimary: 3048
+
+# -----------------------------------------------------------------------------
+# Three project domains
+#   pre  - SS2G14*: elements of the programme that prepared staff to work with children (1 yes / 2 no)
+#   pd   - SS2G16*: topics of professional development in the last 12 months (1 yes / 2 no)
+#   need - SS2G19*: professional development need (1 none ... 4 high)
+# "Content areas" is a single item (children's early learning of content areas:
+# language, mathematics, science, arts).
+# -----------------------------------------------------------------------------
+domains:
+  eco:
+    label: Children's interest to care for the environment
+    pre:  [SS2G14E]
+    pd:   [SS2G16F]
+    need: [SS2G19F]
+  digital:
+    label: Using digital resources and tools to facilitate working with children
+    pre:  [SS2G14H]
+    pd:   [SS2G16I]
+    need: [SS2G19I]
+  content:
+    label: Children's early learning of content areas
+    pre:  [SS2G14C]
+    pd:   [SS2G16D]
+    need: [SS2G19D]
+
+content_rule: any          # only used if several content-area items are listed
+
+coding:
+  yes_values: [1]
+  no_values: [2]
+  need_high_values: [3, 4] # moderate or high need
+  need_all_values: [1, 2, 3, 4]
+  # Code 6 = "logically not applicable": in SS2G14 the staff member had no preparation programme
+  # (S2SETCHD = 2); in SS2G16 no PD in the last 12 months (S2SNOPD = 1).
+  # Main specification: the domain was not received (0), i.e. shares refer to all staff.
+  # Robustness R1: code 6 as missing (shares among staff with a programme / PD, as in OECD reports).
+  logical_na_code: 6
+  logical_na_as_no: true
+  missing_codes: [8, 9]                          # 8 not administered, 9 omitted or invalid
+  missing_codes_numeric: [998, 999, 9998, 9999]  # scales and continuous variables
+
+outcomes:
+  self_efficacy:
+    items: [SS2G24A, SS2G24B, SS2G24C, SS2G24D, SS2G24E, SS2G24F, SS2G24G, SS2G24H, SS2G24I, SS2G24J]
+    scale_var: S2SELF      # OECD scale "Self-efficacy, overall"
+    min_items: 7
+  math_practice:
+    # frequency in the most recent complete week, 1 "not at all" ... 5 "more than once a day"
+    # all six SS2G30 items: sorting by shape/colour, number games, songs with numbers,
+    # counting, maths concepts in everyday routines, measuring
+    items: [SS2G30A, SS2G30B, SS2G30C, SS2G30D, SS2G30E, SS2G30F]
+    scale_var: null
+    min_items: 4
+  math_practice_3:
+    # three-item index of the first protocol (sorting, counting, measuring); robustness R7
+    items: [SS2G30A, SS2G30D, SS2G30F]
+    scale_var: null
+    min_items: 2
+  digital_self_efficacy:
+    # SS2G24H "use digital resources and tools to facilitate working with children"
+    # 1 not at all ... 4 a lot; single item, standardised; high = quite a bit / a lot
+    items: [SS2G24H]
+    scale_var: null
+    min_items: 1
+    high_values: [3, 4]
+
+# Age, gender and years of experience are not in the public-use file.
+covariates:
+  education:   {var: S2SISCED,  type: categorical}  # 1 <= ISCED 3; 2 ISCED 4-5; 3 ISCED 6+
+  experience:  {var: S2SEXPGR,  type: categorical}  # 1 <= 3 years; 2 >= 4 years
+  role:        {var: S2SROLEGR, type: categorical}  # 1 leader or teacher; 2 other (assistant etc.)
+
+# Barriers to PD participation (SS2G20, 1 strongly disagree ... 4 strongly agree)
+pd_barriers:
+  digital_skills:  SS2G20B   # I lack the skills to use necessary digital resources and tools
+  digital_access:  SS2G20C   # I do not have access to necessary digital resources and tools
+  agree_values: [3, 4]
+
+leader_vars:
+  eco_activities:   SL2G37B   # setting engages children in activities related to caring for the environment
+  outdoor:          SL2G37A   # excursions to outdoor areas
+  lack_digital:     SL2G42D   # shortage or inadequacy of digital resources and tools hinders quality
+  lack_internet:    SL2G42E   # insufficient internet access hinders quality
+  hindrance_values: [3, 4]    # "quite a bit" / "a lot"
+
+analysis:
+  # Systems rated "insufficient" by OECD data adjudication (ADJRT24 = 0) are shown in system
+  # tables (marked ‡) but excluded from the main average and pooled models; R6 includes them.
+  main_exclude_insufficient: true
+  random_seed: 20241215
+  fdr_alpha: 0.05
+  run_country_models: true

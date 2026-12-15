@@ -1,0 +1,15 @@
+{
+  "n_staff": 16120,
+  "n_systems": 14,
+  "n_staff_main": 14243,
+  "n_systems_main": 11,
+  "excluded_from_main": [
+    "DEU",
+    "IRL",
+    "NOR"
+  ],
+  "n_replicates": 92,
+  "fay_k": 0.5,
+  "unresolved_vars": [],
+  "seconds": 48.5
+}

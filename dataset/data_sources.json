@@ -1,0 +1,26 @@
+{
+  "TALIS Starting Strong 2024": {
+    "publisher": "OECD",
+    "landing_page": "https://www.oecd.org/en/data/datasets/TALIS-Starting-Strong-Database.html",
+    "file_index": "https://webfs.oecd.org/talis/index.html",
+    "report": "https://www.oecd.org/en/publications/results-from-talis-starting-strong-2024_20af08c0-en.html",
+    "terms": "OECD terms and conditions (https://www.oecd.org/en/about/terms-conditions.html)",
+    "files": [
+      {
+        "name": "SSGINTS2_csv.zip",
+        "url": "https://webfs.oecd.org/talis/2024/3S/SSGINTS2_csv.zip",
+        "kind": "zip"
+      },
+      {
+        "name": "SLGINTS2_csv.zip",
+        "url": "https://webfs.oecd.org/talis/2024/3S/SLGINTS2_csv.zip",
+        "kind": "zip"
+      },
+      {
+        "name": "TALIS_Starting_Strong2024_PUF.zip",
+        "url": "https://webfs.oecd.org/talis/2024/3S/TALIS_Starting_Strong2024_PUF.zip",
+        "kind": "zip"
+      }
+    ]
+  }
+}
