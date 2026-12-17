@@ -1,0 +1,5 @@
+y,n,variance,replicate_fits,full_sample_converged,replicates_not_converged
+need_eco,11888,joint,92,True,0
+need_digital,11934,joint,92,True,0
+need_content,12042,joint,92,True,0
+need_digital,11402,joint,92,True,0

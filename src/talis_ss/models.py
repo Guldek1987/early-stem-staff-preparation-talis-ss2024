@@ -1,7 +1,8 @@
 """Part 3. Models linking preparation with self-efficacy, practice and training needs.
 
 Pooled models: system fixed effects, senate weights (every system contributes equally within
-the estimation sample of each model), Fay BRR standard errors. Associations are cross-sectional
+the estimation sample of each model), Fay BRR standard errors with the replicates of one system
+at a time (the national samples are independent; survey.DEFAULT_VARIANCE). Associations are cross-sectional
 and not causal.
 
 Multiple testing (Benjamini-Hochberg):
@@ -49,7 +50,7 @@ def tidy(res: pd.DataFrame, model: str, outcome: str) -> pd.DataFrame:
 
 
 def pooled(df: pd.DataFrame, cfg: Config, des: Design,
-           variance: str = "joint") -> tuple[pd.DataFrame, pd.DataFrame]:
+           variance: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     cv = cfg.design["country_var"]
     sdf = df.copy()
     ctl, cat = controls(sdf)

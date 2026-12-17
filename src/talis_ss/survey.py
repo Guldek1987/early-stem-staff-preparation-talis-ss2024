@@ -5,12 +5,17 @@ where G is the number of replicates, k the Fay coefficient (0.5) and θ_g the es
 
 System average ("TALIS SS average") = unweighted mean of system estimates,
 SE = sqrt(Σ SE_c²) / C (systems are independent samples).
+
+Pooled models: the national samples are independent, so the main variance estimator applies the
+replicates of one system at a time while the other systems keep their final weights
+("by_system", S x G replicate estimates). Applying replicate g to every system at once
+("joint") is kept as sensitivity analysis R11.
 """
 from __future__ import annotations
 
 import re
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -44,9 +49,16 @@ class Design:
         return df[[self.weight] + self.reps].to_numpy(dtype=float)
 
     def se(self, theta: np.ndarray, theta_reps: np.ndarray) -> np.ndarray:
-        """theta: (p,), theta_reps: (G, p) → SE (p,)."""
+        """theta: (p,), theta_reps: (R, p) → SE (p,).
+
+        Every replicate estimate must be finite where the full-sample estimate is finite: a
+        missing replicate would silently shrink the variance, so it raises an error instead of
+        being skipped."""
         d = theta_reps - theta[None, :]
-        return np.sqrt(self.factor * np.nansum(d ** 2, axis=0))
+        bad = ~np.isfinite(d) & np.isfinite(theta)[None, :]
+        if bad.any():
+            raise FloatingPointError(f"{int(bad.any(axis=1).sum())} replicate estimate(s) are not finite")
+        return np.sqrt(self.factor * np.sum(d ** 2, axis=0))
 
 
 # --------------------------------------------------------------------------
@@ -135,16 +147,49 @@ def senate_weights(df: pd.DataFrame, country: str, des: Design, total: float = 1
 # --------------------------------------------------------------------------
 # Regression with BRR
 # --------------------------------------------------------------------------
+# Main variance estimator of pooled models; set from analysis.variance by the pipeline.
+DEFAULT_VARIANCE = "by_system"
+# One row per logistic model: number of full-sample and replicate fits that did not converge.
+CONVERGENCE: list[dict] = []
+
 def _wls(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
     sw = np.sqrt(w)
     beta, *_ = np.linalg.lstsq(X * sw[:, None], y * sw, rcond=None)
     return beta
 
 
+def _wls_replicates(X: np.ndarray, y: np.ndarray, W: np.ndarray, grp, variance: str,
+                    G: int) -> tuple[np.ndarray, np.ndarray]:
+    """Full-sample and replicate WLS estimates from per-system normal equations.
+
+    For system s and weight column g, A_sg = X_s' diag(w_sg) X_s and c_sg = X_s' diag(w_sg) y_s.
+    Full sample: sum_s A_s0. Joint replicate g: sum_s A_sg. By-system replicate (s, g): the full
+    sample with A_s0 replaced by A_sg. Equivalent to refitting WLS with the modified weights."""
+    groups = [np.ones(len(y), bool)] if grp is None else [grp == gv for gv in pd.unique(grp)]
+    A = np.stack([np.einsum("ni,ng,nj->gij", X[m], W[m], X[m], optimize=True) for m in groups])
+    c = np.stack([np.einsum("ni,ng->gi", X[m], W[m] * y[m, None], optimize=True) for m in groups])
+    A0, c0 = A[:, 0].sum(0), c[:, 0].sum(0)
+
+    def solve(a, b):
+        try:
+            return np.linalg.solve(a, b)
+        except np.linalg.LinAlgError:
+            return np.linalg.lstsq(a, b, rcond=None)[0]
+
+    b0 = solve(A0, c0)
+    if variance == "joint" or grp is None:
+        reps = np.array([solve(A[:, g + 1].sum(0), c[:, g + 1].sum(0)) for g in range(G)])
+    else:
+        reps = np.array([solve(A0 - A[k, 0] + A[k, g + 1], c0 - c[k, 0] + c[k, g + 1])
+                         for k in range(len(groups)) for g in range(G)])
+    return b0, reps
+
+
 def _wlogit(X: np.ndarray, y: np.ndarray, w: np.ndarray, start=None,
-            maxit: int = 100, tol: float = 1e-7) -> np.ndarray:
-    """Weighted logistic regression (IRLS)."""
+            maxit: int = 100, tol: float = 1e-7, return_converged: bool = False):
+    """Weighted logistic regression (IRLS). With return_converged, returns (beta, converged)."""
     beta = np.zeros(X.shape[1]) if start is None else start.copy()
+    converged = False
     for _ in range(maxit):
         eta = np.clip(X @ beta, -30, 30)
         mu = 1.0 / (1.0 + np.exp(-eta))
@@ -153,11 +198,12 @@ def _wlogit(X: np.ndarray, y: np.ndarray, w: np.ndarray, start=None,
         new = _wls(X, z, w * v)
         if np.max(np.abs(new - beta)) < tol:
             beta = new
+            converged = True
             break
         beta = new
-    else:
+    if not converged:
         warnings.warn("IRLS did not converge within maxit iterations")
-    return beta
+    return (beta, converged) if return_converged else beta
 
 
 def design_matrix(df: pd.DataFrame, terms: list[str], categorical: list[str],
@@ -186,17 +232,22 @@ def design_matrix(df: pd.DataFrame, terms: list[str], categorical: list[str],
 def brr_regression(df: pd.DataFrame, y: str, terms: list[str], des: Design,
                    family: str = "gaussian", categorical: list[str] | None = None,
                    fe: str | None = None, senate: str | None = None,
-                   senate_total: float = 1000.0, variance: str = "joint") -> pd.DataFrame:
+                   senate_total: float = 1000.0, variance: str | None = None,
+                   senate_rescale: bool = True) -> pd.DataFrame:
     """Linear or logistic regression; BRR SE by re-estimation on every replicate.
 
     senate: grouping variable (system). The final and every replicate weight are rescaled so that
     each system has the same total weight *within the estimation sample* (complete cases of this
     model), so that systems with more item non-response are not down-weighted in pooled models.
 
-    variance: "joint" (default) applies replicate g to every system at once; "by_system" applies
-    replicate g to one system at a time while the other systems keep their final weights, so
-    that the replicates of independent national samples are not combined (sensitivity R11).
-    With "by_system" the stored replicates have S x G rows and the same Fay factor applies."""
+    variance: "by_system" (main analysis, DEFAULT_VARIANCE) applies replicate g to one system at a
+    time while the other systems keep their final weights, so that the replicates of independent
+    national samples are not combined; the stored replicates have S x G rows and the same Fay
+    factor applies. "joint" applies replicate g to every system at once (sensitivity R11). For a
+    single-system model (no senate variable) both are identical and "joint" is used.
+
+    senate_rescale: False keeps the weights as they are in df (used when the weights were already
+    equalised across systems on a larger sample, sensitivity R15d)."""
     categorical = categorical or []
     X, names, ok = design_matrix(df, [y] + terms, categorical, fe)
     # the first column after const is y: remove it from X
@@ -204,21 +255,39 @@ def brr_regression(df: pd.DataFrame, y: str, terms: list[str], des: Design,
     yv = X[:, yi]
     X = np.delete(X, yi, axis=1)
     names = names[:yi] + names[yi + 1:]
+    variance = variance or DEFAULT_VARIANCE
+    if variance == "by_system" and not senate:
+        variance = "joint"
     W = des.W(df)[ok]
     if senate:
         grp = df[senate].to_numpy()[ok]
-        for gv in pd.unique(grp):
-            m = grp == gv
-            W[m] = W[m] / W[m].sum(axis=0) * senate_total
-    fit = _wls if family == "gaussian" else _wlogit
-    b0 = fit(X, yv, W[:, 0])
-    def _fit_w(w):
-        return _wls(X, yv, w) if family == "gaussian" else _wlogit(X, yv, w, start=b0)
+        if senate_rescale:
+            for gv in pd.unique(grp):
+                m = grp == gv
+                W[m] = W[m] / W[m].sum(axis=0) * senate_total
+    nonconv = [0, 0]  # full sample, replicates
 
-    if variance == "joint":
+    def _fit_w(w, start=None, full=False):
+        if family == "gaussian":
+            return _wls(X, yv, w)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            b, ok_ = _wlogit(X, yv, w, start=start, return_converged=True)
+        if not ok_:
+            nonconv[0 if full else 1] += 1
+        return b
+
+    if family == "gaussian":
+        b0, reps = _wls_replicates(X, yv, W, grp if senate else None, variance, des.G)
+    else:
+        b0 = _fit_w(W[:, 0], full=True)
+
+    if family == "gaussian":
+        pass
+    elif variance == "joint":
         reps = np.empty((des.G, len(b0)))
         for g in range(des.G):
-            reps[g] = _fit_w(W[:, g + 1])
+            reps[g] = _fit_w(W[:, g + 1], start=b0)
     elif variance == "by_system":
         if not senate:
             raise ValueError("variance='by_system' needs the system variable (senate)")
@@ -228,7 +297,7 @@ def brr_regression(df: pd.DataFrame, y: str, terms: list[str], des: Design,
             for g in range(des.G):
                 w = W[:, 0].copy()
                 w[m] = W[m, g + 1]
-                rl.append(_fit_w(w))
+                rl.append(_fit_w(w, start=b0))
         reps = np.vstack(rl)
     else:
         raise ValueError(f"unknown variance {variance!r}")
@@ -246,6 +315,13 @@ def brr_regression(df: pd.DataFrame, y: str, terms: list[str], des: Design,
     res.attrs["reps"] = reps
     res.attrs["design"] = des
     res.attrs["family"] = family
+    res.attrs["variance"] = variance
+    res.attrs["n_replicate_fits"] = len(reps)
+    if family == "binomial":
+        res.attrs["nonconverged"] = tuple(nonconv)
+        CONVERGENCE.append({"y": y, "n": int(ok.sum()), "variance": variance,
+                            "replicate_fits": len(reps), "full_sample_converged": nonconv[0] == 0,
+                            "replicates_not_converged": nonconv[1]})
     if family == "gaussian":
         w = W[:, 0]
         resid = yv - X @ b0

@@ -91,7 +91,7 @@ coding:
   logical_na_code: 6
   logical_na_as_no: true
   missing_codes: [8, 9]                          # 8 not administered, 9 omitted or invalid
-  missing_codes_numeric: [998, 999, 9998, 9999]  # scales and continuous variables
+  missing_codes_numeric: [9998, 9999]  # scales: 9998 not administered, 9999 omitted or invalid
 
 outcomes:
   self_efficacy:
@@ -144,3 +144,7 @@ analysis:
   random_seed: 20241215
   fdr_alpha: 0.05
   run_country_models: true
+  # BRR variance of pooled models: by_system (replicates of one system at a time; the national
+  # samples are independent) is the main estimator; joint (replicate g in every system at once)
+  # is sensitivity analysis R11.
+  variance: by_system

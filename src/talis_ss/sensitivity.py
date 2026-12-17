@@ -1,21 +1,28 @@
-"""Part 5. Additional sensitivity analyses requested in pre-submission review.
+"""Part 5. Sensitivity analyses R9-R18 and diagnostics.
 
 R9   numeracy practice measured with the OECD scale S2PRONUR instead of the six-item index
 R10  general self-efficacy as the mean of the nine SS2G24 items without SS2G24H (digital item)
-R11  BRR variance with replicates applied to one system at a time (independent systems)
+R11  BRR variance with replicate g applied to every system at once ("joint" replicates); the
+     main analysis applies the replicates of one system at a time (independent samples)
 R12  extended controls: employment status, group size, share of disadvantaged children,
      number of staff working with the group
 R13  outcomes standardised within each system instead of on the pooled metric
-R14  eight separate profiles of initial preparation instead of the number of domains
+R14  eight separate profiles of initial preparation instead of the number of domains, with
+     direct contrasts of the full profile against each two-domain profile
+R15  training need on all six preparation and PD indicators at once (M4 extended)
+R16  inverse probability weighting for missing outcomes and PD items
+R17  Israel and Colombia left out together
+R18  senate weights equalised on the whole main sample instead of each estimation sample
 R11 is also applied to the whole family of 79 pooled tests (r11_fdr.csv), and R12 is split into
 the main specification on the R12 sample and R12 itself (sample change vs added controls).
 Also: M2 contrasts and the M3 all-three term under R1, R2, R3, R4, R6 and R8, and R3 for
-every outcome.
+every outcome; training need by the four combinations of preparation and recent PD.
 
 Diagnostics: VIF and correlations of the exposures, heterogeneity of system-specific
 coefficients (Q, I^2, tau^2), paired differences between domains (H1), missing-data
-patterns, the complete list of the 79 pooled tests in the FDR family, and reliability of the
-numeracy indices with the number of complete cases and McDonald's omega.
+patterns (by system and model, including M5 and M6), the complete list of the 79 pooled tests
+in the FDR family, and reliability of the numeracy indices with the number of complete cases
+and McDonald's omega (each system, the 11 main systems and all 14 systems).
 """
 from __future__ import annotations
 
@@ -29,8 +36,8 @@ from scipy import stats
 from . import recode
 from .config import DOMAINS, Config
 from .models import OUTCOMES, PD, PRE, controls, pooled
-from .survey import (Design, _wls, brr_regression, by_country, contrast, design_matrix,
-                     wmean)
+from .survey import (Design, _wlogit, _wls, bh_fdr, brr_regression, by_country, contrast,
+                     design_matrix, wmean, wmean_diff)
 
 EXTRA_CONTROLS = {"cov_x_employment": ("s2sempgr", [1, 2]),
                   "cov_x_groupsize": ("s2snumchdtg", [1, 2, 3]),
@@ -93,7 +100,7 @@ def _row(spec, model, outcome, term, coef, se, p, n, **kw):
 
 def key_models(df: pd.DataFrame, cfg: Config, des: Design, spec: str,
                outcomes: dict[str, str] | None = None, use_controls: bool = True,
-               extra: bool = False) -> list[dict]:
+               extra: bool = False, **kw) -> list[dict]:
     """M1 terms, M2 contrasts (3 vs 0/1/2) and the M3 all-three term for each outcome."""
     cv = cfg.design["country_var"]
     outcomes = outcomes or OUTCOMES
@@ -103,22 +110,23 @@ def key_models(df: pd.DataFrame, cfg: Config, des: Design, spec: str,
         cat = [c for c in cat if not c.startswith("cov_x_")]
     rows = []
     for y, lab in outcomes.items():
-        r = brr_regression(df, y, PRE + PD + ctl, des, categorical=cat, fe=cv, senate=cv)
+        r = brr_regression(df, y, PRE + PD + ctl, des, categorical=cat, fe=cv, senate=cv, **kw)
         for _, x in r[r["term"].isin(PRE + PD)].iterrows():
             rows.append(_row(spec, "M1", lab, x["term"], x["coef"], x["se"], x["p"], r.attrs["n"]))
         r2 = brr_regression(df, y, ["pre_n_cat"] + PD + ctl, des,
-                            categorical=["pre_n_cat"] + cat, fe=cv, senate=cv)
+                            categorical=["pre_n_cat"] + cat, fe=cv, senate=cv, **kw)
         for b in ("pre_n_cat_0", "pre_n_cat_1", "pre_n_cat_2"):
             c = contrast(r2, "pre_n_cat_3", b)
             rows.append(_row(spec, "M2", lab, f"3 vs {b[-1]}", c["est"], c["se"], c["p"], r2.attrs["n"]))
         d3 = df.assign(_all3=df["pre_all3"])
-        r3 = brr_regression(d3, y, PRE + ["_all3"] + PD + ctl, des, categorical=cat, fe=cv, senate=cv)
+        r3 = brr_regression(d3, y, PRE + ["_all3"] + PD + ctl, des, categorical=cat, fe=cv, senate=cv, **kw)
         x = r3[r3["term"] == "_all3"].iloc[0]
         rows.append(_row(spec, "M3", lab, "all three", x["coef"], x["se"], x["p"], r3.attrs["n"]))
     return rows
 
 
-def need_models(df: pd.DataFrame, cfg: Config, des: Design, spec: str, extra: bool = False) -> list[dict]:
+def need_models(df: pd.DataFrame, cfg: Config, des: Design, spec: str, extra: bool = False,
+                **kw) -> list[dict]:
     cv = cfg.design["country_var"]
     ctl, cat = controls(df)
     if not extra:
@@ -127,7 +135,7 @@ def need_models(df: pd.DataFrame, cfg: Config, des: Design, spec: str, extra: bo
     rows = []
     for d in DOMAINS:
         r = brr_regression(df, f"need_{d}", [f"pre_{d}", f"pd_{d}"] + ctl, des,
-                           categorical=cat, fe=cv, senate=cv)
+                           categorical=cat, fe=cv, senate=cv, **kw)
         for t in (f"pre_{d}", f"pd_{d}"):
             x = r[r["term"] == t].iloc[0]
             rows.append(_row(spec, "M4 LPM", f"Training need: {d}", t, x["coef"], x["se"], x["p"], r.attrs["n"]))
@@ -135,14 +143,14 @@ def need_models(df: pd.DataFrame, cfg: Config, des: Design, spec: str, extra: bo
 
 
 # --------------------------------------------------------------------------
-# R11: replicates applied to one system at a time
+# R11: joint replicates (replicate g applied to every system at once)
 # --------------------------------------------------------------------------
 def brr_independent(df: pd.DataFrame, y: str, terms: list[str], des: Design,
                     categorical: list[str], fe: str, senate: str) -> pd.DataFrame:
     """Point estimates as in brr_regression; two BRR variances:
-    se_joint - replicate g applied to all systems at once (main analysis);
     se_indep - replicate g applied to system c only, the other systems keep their final
-               weights; V = 1/(G(1-k)^2) * sum_c sum_g (b_cg - b)^2."""
+               weights; V = 1/(G(1-k)^2) * sum_c sum_g (b_cg - b)^2 (main analysis);
+    se_joint - replicate g applied to all systems at once (sensitivity R11)."""
     X, names, ok = design_matrix(df, [y] + terms, categorical, fe)
     yi = names.index(y)
     yv = X[:, yi]
@@ -198,29 +206,30 @@ def r11(df: pd.DataFrame, cfg: Config, des: Design) -> pd.DataFrame:
 
 
 def r11_family(df: pd.DataFrame, cfg: Config, des: Design, models_dir: Path) -> pd.DataFrame:
-    """All 79 tests of the pooled FDR family with the by-system replicate variance (R11):
-    p- and q-values under both variance estimators and whether the q < 0.05 decision changes."""
+    """All 79 tests of the pooled FDR family with the joint replicate variance (R11) next to the
+    main by-system variance: p- and q-values under both estimators and whether the q < 0.05
+    decision changes. Columns *_indep: main (by system); *_joint: R11."""
     base = df.drop(columns=[c for c in df.columns if c.startswith("cov_x_")])  # main controls only
-    tab, con = pooled(base, cfg, des, variance="by_system")
+    tab, con = pooled(base, cfg, des, variance="joint")
     key = ["model", "outcome", "term"]
     fam_i = tab[tab["q_fdr"].notna()][key + ["coef", "se", "p", "q_fdr"]]
     c = con[con["note"].isna() | con["note"].eq("")].rename(columns={"est": "coef", "contrast": "term"})
     c["model"] = "M2 contrast"
     fam_i = pd.concat([fam_i, c[key + ["coef", "se", "p", "q_fdr"]]], ignore_index=True)
-    fam_j = fdr_family(models_dir)[key + ["coef", "se", "p", "q_fdr", "n"]]
-    out = fam_j.merge(fam_i.drop(columns="coef"), on=key, suffixes=("_joint", "_indep"), how="outer")
+    fam_j, fam_i = fam_i, fdr_family(models_dir)[key + ["coef", "se", "p", "q_fdr", "n"]]
+    out = fam_i.merge(fam_j.drop(columns="coef"), on=key, suffixes=("_indep", "_joint"), how="outer")
     out["se_ratio"] = out["se_indep"] / out["se_joint"]
     out["sig_joint"] = out["q_fdr_joint"] < 0.05
     out["sig_indep"] = out["q_fdr_indep"] < 0.05
     out["decision_changed"] = out["sig_joint"] != out["sig_indep"]
-    return out.sort_values("p_joint").reset_index(drop=True)
+    return out.sort_values("p_indep").reset_index(drop=True)
 
 
 def wald_contrasts(df: pd.DataFrame, cfg: Config, des: Design) -> pd.DataFrame:
     """Direct tests of coefficient differences (1-df Wald tests with BRR SE of the difference):
     preparation vs. PD in the same domain for training need (M4 LPM), and the digital terms vs.
     the environmental and content-area terms for digital self-efficacy (M1). Main controls,
-    senate weights, system fixed effects; joint and by-system replicate variance."""
+    senate weights, system fixed effects; by-system (main) and joint (R11) replicate variance."""
     cv = cfg.design["country_var"]
     base = df.drop(columns=[c for c in df.columns if c.startswith("cov_x_")])
     ctl, cat = controls(base)
@@ -234,12 +243,15 @@ def wald_contrasts(df: pd.DataFrame, cfg: Config, des: Design) -> pd.DataFrame:
         res = {v: brr_regression(base, y, terms, des, categorical=cat, fe=cv, senate=cv, variance=v)
                for v in ("joint", "by_system")}
         for a, b in pairs:
-            cj, ci = contrast(res["joint"], a, b), contrast(res["by_system"], a, b)
-            rows.append({"outcome": lab, "contrast": f"{a} - {b}", "diff": cj["est"],
-                         "se": cj["se"], "lo": cj["est"] - 1.96 * cj["se"], "hi": cj["est"] + 1.96 * cj["se"],
-                         "chi2": (cj["est"] / cj["se"]) ** 2, "p": cj["p"],
-                         "se_by_system": ci["se"], "p_by_system": ci["p"], "n": res["joint"].attrs["n"]})
-    return pd.DataFrame(rows)
+            ci, cj = contrast(res["by_system"], a, b), contrast(res["joint"], a, b)
+            rows.append({"outcome": lab, "contrast": f"{a} - {b}", "diff": ci["est"],
+                         "se": ci["se"], "lo": ci["est"] - 1.96 * ci["se"], "hi": ci["est"] + 1.96 * ci["se"],
+                         "chi2": (ci["est"] / ci["se"]) ** 2, "p": ci["p"],
+                         "se_joint": cj["se"], "p_joint": cj["p"], "n": res["by_system"].attrs["n"]})
+    out = pd.DataFrame(rows)
+    out["q"] = bh_fdr(out["p"].to_numpy())
+    out["q_joint"] = bh_fdr(out["p_joint"].to_numpy())
+    return out
 
 
 def r12_sample(df: pd.DataFrame) -> pd.DataFrame:
@@ -286,7 +298,7 @@ def unweighted_all(df: pd.DataFrame, cfg: Config) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
-# R17: eight profiles
+# R14: eight profiles
 # --------------------------------------------------------------------------
 PROFILE_ORDER = ["none", "E", "D", "C", "E+D", "E+C", "D+C", "E+D+C"]
 
@@ -315,13 +327,218 @@ def profiles_model(df: pd.DataFrame, cfg: Config, des: Design) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+
+# --------------------------------------------------------------------------
+# R14 (continued): full profile against each two-domain profile
+# --------------------------------------------------------------------------
+PROFILE_CONTRASTS = [("E+D+C", "E+C", "adds digital"), ("E+D+C", "D+C", "adds environmental"),
+                     ("E+D+C", "E+D", "adds content areas"), ("E+D+C", "none", "against none")]
+
+
+def profile_contrasts(df: pd.DataFrame, cfg: Config, des: Design) -> pd.DataFrame:
+    """Direct contrasts of the full profile (all three domains) against each two-domain
+    profile and against none, from the eight-profile model (R14), with BRR SE of the
+    difference. The nine contrasts against two-domain profiles form one Benjamini-Hochberg
+    family; the contrast against none is the R14 coefficient itself."""
+    cv = cfg.design["country_var"]
+    ctl, cat = controls(df)
+    ctl = [c for c in ctl if not c.startswith("cov_x_")]
+    cat = [c for c in cat if not c.startswith("cov_x_")]
+    d = df.copy()
+    d["prof"] = pd.Categorical(d["pre_profile"], categories=PROFILE_ORDER)
+    rows = []
+    for y, lab in OUTCOMES.items():
+        r = brr_regression(d, y, ["prof"] + PD + ctl, des, categorical=["prof"] + cat, fe=cv, senate=cv)
+        sub = d.dropna(subset=[y, "prof"] + PD + ctl)
+        for a, b, meaning in PROFILE_CONTRASTS:
+            c = contrast(r, f"prof_{a}", f"prof_{b}")
+            rows.append({"outcome": lab, "contrast": f"{a} vs {b}", "meaning": meaning,
+                         "diff": c["est"], "se": c["se"], "lo": c["est"] - 1.96 * c["se"],
+                         "hi": c["est"] + 1.96 * c["se"], "p": c["p"],
+                         "n_a": int((sub["prof"] == a).sum()), "n_b": int((sub["prof"] == b).sum()),
+                         "n": r.attrs["n"]})
+    out = pd.DataFrame(rows)
+    fam = out["contrast"].ne("E+D+C vs none")
+    out["q"] = np.nan
+    out.loc[fam, "q"] = bh_fdr(out.loc[fam, "p"].to_numpy())
+    return out
+
+
+# --------------------------------------------------------------------------
+# Training need by the four combinations of initial preparation and recent PD
+# --------------------------------------------------------------------------
+PREP_PD_GROUPS = {0: "neither", 1: "preparation only", 2: "PD only", 3: "both"}
+
+
+def prep_pd_groups(df: pd.DataFrame, cfg: Config, des: Design) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """For each domain: weighted share with a moderate or high need in four groups (neither,
+    preparation only, PD only, both; TALIS SS average of the systems), and an LPM of need on the
+    group indicators (reference: neither) with controls, system fixed effects and senate
+    weights, plus the contrast both vs preparation only."""
+    cv = cfg.design["country_var"]
+    ctl, cat = controls(df)
+    ctl = [c for c in ctl if not c.startswith("cov_x_")]
+    cat = [c for c in cat if not c.startswith("cov_x_")]
+    shares, coefs = [], []
+    for dom in DOMAINS:
+        d = df.copy()
+        g = d[f"pre_{dom}"] + 2 * d[f"pd_{dom}"]
+        d["grp"] = pd.Categorical(g.map(PREP_PD_GROUPS), categories=list(PREP_PD_GROUPS.values()))
+        y = f"need_{dom}"
+        for k in PREP_PD_GROUPS.values():
+            d["_ind"] = (d["grp"] == k).astype(float).where(d["grp"].notna())
+            t = by_country(d, cv, lambda s: wmean(s, "_ind", des))
+            share = t[t[cv] == "AVERAGE"].iloc[0]
+            sub = d[d["grp"] == k]
+            t2 = by_country(sub, cv, lambda s: wmean(s, y, des))
+            a = t2[t2[cv] == "AVERAGE"].iloc[0]
+            shares.append({"domain": dom, "group": k, "pct_staff": 100 * share["est"],
+                           "pct_staff_se": 100 * share["se"], "pct_need": 100 * a["est"],
+                           "pct_need_se": 100 * a["se"], "n": int(sub[y].notna().sum())})
+        r = brr_regression(d, y, ["grp"] + ctl, des, categorical=["grp"] + cat, fe=cv, senate=cv)
+        for k in list(PREP_PD_GROUPS.values())[1:]:
+            c = contrast(r, f"grp_{k}", "grp_neither")
+            coefs.append({"domain": dom, "contrast": f"{k} vs neither", "coef": c["est"], "se": c["se"],
+                          "lo": c["est"] - 1.96 * c["se"], "hi": c["est"] + 1.96 * c["se"],
+                          "p": c["p"], "n": r.attrs["n"]})
+        for a_, b_ in (("both", "preparation only"), ("both", "PD only")):
+            c = contrast(r, f"grp_{a_}", f"grp_{b_}")
+            coefs.append({"domain": dom, "contrast": f"{a_} vs {b_}", "coef": c["est"], "se": c["se"],
+                          "lo": c["est"] - 1.96 * c["se"], "hi": c["est"] + 1.96 * c["se"],
+                          "p": c["p"], "n": r.attrs["n"]})
+    coefs = pd.DataFrame(coefs)
+    coefs["q"] = bh_fdr(coefs["p"].to_numpy())
+    return pd.DataFrame(shares), coefs
+
+
+# --------------------------------------------------------------------------
+# R15: training need on all six preparation and PD indicators
+# --------------------------------------------------------------------------
+def need_all_six(df: pd.DataFrame, cfg: Config, des: Design, spec: str = "R15 all six indicators",
+                 **kw) -> list[dict]:
+    cv = cfg.design["country_var"]
+    ctl, cat = controls(df)
+    ctl = [c for c in ctl if not c.startswith("cov_x_")]
+    cat = [c for c in cat if not c.startswith("cov_x_")]
+    rows = []
+    for d in DOMAINS:
+        r = brr_regression(df, f"need_{d}", PRE + PD + ctl, des, categorical=cat, fe=cv, senate=cv, **kw)
+        for t in PRE + PD:
+            x = r[r["term"] == t].iloc[0]
+            rows.append(_row(spec, "M4 LPM", f"Training need: {d}", t, x["coef"], x["se"], x["p"],
+                             r.attrs["n"], own_domain=t.endswith(d)))
+    return rows
+
+
+# --------------------------------------------------------------------------
+# R16: inverse probability weighting for missing outcomes and PD items
+# --------------------------------------------------------------------------
+IPW_PREDICTORS = ["pre_eco", "pre_digital", "pre_content", "cov_education", "cov_experience",
+                  "cov_role", "cov_x_employment", "cov_x_groupsize", "cov_x_disadv",
+                  "cov_x_staffn", "org_lack_digital", "org_lack_internet"]
+
+
+def _ridge_logit(X: np.ndarray, y: np.ndarray, w: np.ndarray, lam: float = 1.0,
+                 maxit: int = 100, tol: float = 1e-8) -> tuple[np.ndarray, bool]:
+    """Weighted logistic regression with a small ridge penalty on all coefficients except the
+    intercept (Newton-Raphson); the penalty keeps the propensity model finite when a category
+    predicts inclusion perfectly."""
+    beta = np.zeros(X.shape[1])
+    P = np.full(X.shape[1], lam)
+    P[0] = 0.0
+    for _ in range(maxit):
+        mu = 1 / (1 + np.exp(-np.clip(X @ beta, -30, 30)))
+        g = X.T @ (w * (y - mu)) - P * beta
+        H = (X * (w * mu * (1 - mu))[:, None]).T @ X + np.diag(P)
+        step = np.linalg.solve(H, g)
+        beta = beta + step
+        if np.max(np.abs(step)) < tol:
+            return beta, True
+    return beta, False
+
+
+def ipw_weights(df: pd.DataFrame, cfg: Config, des: Design, model_vars: list[str],
+                trim: float = 0.99) -> tuple[pd.DataFrame, dict]:
+    """Inverse-probability weights for inclusion in a complete-case sample.
+
+    Base population: all staff of the main sample. Inclusion: valid values on all model_vars.
+    In each system a weighted logit (ridge penalty 1) of inclusion is fitted on the three
+    preparation indicators, the main controls, the four extended controls and the two
+    leader-reported setting conditions, with missing values of every predictor as a separate
+    category (staff in such a category are mostly excluded, but their observed
+    characteristics still inform the model). The final and all replicate weights of
+    included staff are multiplied by 1 / p, trimmed at the 99th percentile within each system.
+    The propensity model is not re-estimated on each replicate, so the BRR SE treat the
+    adjustment as fixed."""
+    cv = cfg.design["country_var"]
+    d = df.copy()
+    inc = d[model_vars].notna().all(axis=1).to_numpy()
+    p = np.full(len(d), np.nan)
+    diag = {}
+    for c in d[cv].unique():
+        m = (d[cv] == c).to_numpy()
+        sub = d.loc[m, IPW_PREDICTORS].copy()
+        parts = [pd.Series(1.0, index=sub.index, name="const")]
+        for v in IPW_PREDICTORS:
+            sv = sub[v].fillna(-1)
+            parts.append(pd.get_dummies(sv.astype("category"), prefix=v, drop_first=True, dtype=float))
+        X = pd.concat(parts, axis=1)
+        X = X.loc[:, X.std(ddof=0).gt(0) | (X.columns == "const")].to_numpy(float)
+        w = d.loc[m, des.weight].to_numpy(float)
+        b, ok = _ridge_logit(X, inc[m].astype(float), w / w.mean())
+        p[m] = 1 / (1 + np.exp(-np.clip(X @ b, -30, 30)))
+        diag[c] = {"converged": ok, "pct_included": 100 * inc[m].mean(),
+                   "p_min": float(p[m][inc[m]].min()) if inc[m].any() else np.nan}
+    f = np.where(inc, 1 / p, 0.0)
+    for c in d[cv].unique():
+        m = (d[cv] == c).to_numpy() & inc
+        cap = np.quantile(f[m], trim)
+        f[m] = np.minimum(f[m], cap)
+        diag[c]["factor_max"] = float(f[m].max())
+    cols = [des.weight] + des.reps
+    d[cols] = d[cols].to_numpy(float) * f[:, None]
+    d = d[inc]
+    return d, diag
+
+
+def ipw_models(df: pd.DataFrame, cfg: Config, des: Design) -> tuple[list[dict], pd.DataFrame]:
+    ctl = [c for c in controls(df)[0] if not c.startswith("cov_x_")]
+    rows, diags = [], []
+    for y, lab in OUTCOMES.items():
+        d, diag = ipw_weights(df, cfg, des, [y] + PRE + PD + ctl)
+        rr = key_models(d, cfg, des, "R16 inverse probability weighting", outcomes={y: lab})
+        rows += rr
+        diags += [{"outcome": lab, "system": c, **v} for c, v in diag.items()]
+    for dom in DOMAINS:
+        d, diag = ipw_weights(df, cfg, des, [f"need_{dom}", f"pre_{dom}", f"pd_{dom}"] + ctl)
+        rows += [r for r in need_models(d, cfg, des, "R16 inverse probability weighting")
+                 if r["outcome"] == f"Training need: {dom}"]
+        diags += [{"outcome": f"Training need: {dom}", "system": c, **v} for c, v in diag.items()]
+    return rows, pd.DataFrame(diags)
+
+
+# --------------------------------------------------------------------------
+# R18: senate weights equalised on the whole main sample
+# --------------------------------------------------------------------------
+def senate_full_sample(df: pd.DataFrame, cfg: Config, des: Design) -> pd.DataFrame:
+    """Final and replicate weights rescaled so that every system has the same total weight in
+    the whole main sample, before complete-case exclusion; the models then keep these weights
+    (senate_rescale=False), so systems with more missing data carry less total weight."""
+    cv = cfg.design["country_var"]
+    d = df.copy()
+    for w in [des.weight] + des.reps:
+        d[w] = d[w] / d.groupby(cv)[w].transform("sum") * 1000.0
+    return d
+
 # --------------------------------------------------------------------------
 # diagnostics
 # --------------------------------------------------------------------------
 def collinearity(df: pd.DataFrame, cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame]:
     """VIF of the exposures in M1 and M3 (weighted by senate weights, with controls and system
     fixed effects), condition number of the standardised exposure block, and the correlation
-    matrix (phi coefficients) of the exposures."""
+    matrix (phi coefficients) of the exposures. VIFs are computed on the estimation sample of
+    the general self-efficacy model (complete cases on S2SELF, exposures and controls); the
+    exposure correlations use all staff with valid exposures."""
     cv, w = cfg.design["country_var"], cfg.design["staff_weight"]
     ctl, cat = controls(df)
     ctl = [c for c in ctl if not c.startswith("cov_x_")]
@@ -344,7 +561,8 @@ def collinearity(df: pd.DataFrame, cfg: Config) -> tuple[pd.DataFrame, pd.DataFr
             res = Xd[:, j] - others @ beta
             mu = np.average(Xd[:, j], weights=ww)
             r2 = 1 - np.average(res ** 2, weights=ww) / np.average((Xd[:, j] - mu) ** 2, weights=ww)
-            rows.append({"model": model, "term": t, "vif": 1 / (1 - r2), "r2_on_others": r2})
+            rows.append({"model": model, "term": t, "vif": 1 / (1 - r2), "r2_on_others": r2,
+                         "sample": "general self-efficacy model", "n": int(ok.sum())})
         E = df.loc[ok, ex].to_numpy(float)
         E = (E - E.mean(0)) / E.std(0)
         sv = np.linalg.svd(E, compute_uv=False)
@@ -395,11 +613,15 @@ def missing_patterns(df: pd.DataFrame, staff: pd.DataFrame, cfg: Config, des: De
     cv = cfg.design["country_var"]
     ctl = [c for c in controls(df)[0] if not c.startswith("cov_x_")]
     rows = []
-    for y in list(OUTCOMES) + [f"need_{d}" for d in DOMAINS]:
-        ex = PRE + PD if y in OUTCOMES else [f"pre_{y[5:]}", f"pd_{y[5:]}"]
+    org = [c for c in ("org_lack_digital", "org_lack_internet") if c in df.columns]
+    specs = [(y, y, PRE + PD) for y in OUTCOMES]
+    specs += [(f"need_{d}", f"need_{d}", [f"pre_{d}", f"pd_{d}"]) for d in DOMAINS]
+    specs += [("M5 need_digital", "need_digital", ["pre_digital", "pd_digital"] + org),
+              ("M6 dse_high", "dse_high", PRE + PD)]
+    for lab, y, ex in specs:
         for c, g in df.groupby(cv):
             cc = g[[y] + ex + ctl].notna().all(axis=1)
-            rows.append({"outcome": y, cv: c, "n": len(g), "n_complete": int(cc.sum()),
+            rows.append({"outcome": lab, cv: c, "n": len(g), "n_complete": int(cc.sum()),
                          "pct_complete": 100 * cc.mean(),
                          "pct_missing_outcome": 100 * g[y].isna().mean(),
                          "pct_missing_exposure": 100 * g[ex].isna().any(axis=1).mean(),
@@ -408,7 +630,7 @@ def missing_patterns(df: pd.DataFrame, staff: pd.DataFrame, cfg: Config, des: De
     # included vs excluded (M1 general self-efficacy sample)
     d = df.copy()
     d["_in"] = d[["se_z"] + PRE + PD + ctl].notna().all(axis=1).astype(float)
-    comp = []
+    comp, comp_sys = [], []
     chars = {"pre_eco": "Prepared: environmental", "pre_digital": "Prepared: digital",
              "pre_content": "Prepared: content areas", "se_z": "General self-efficacy (z)",
              "math_z": "Numeracy practice (z)", "dse_z": "Digital self-efficacy (z)"}
@@ -423,7 +645,15 @@ def missing_patterns(df: pd.DataFrame, staff: pd.DataFrame, cfg: Config, des: De
             t = by_country(sub, cv, lambda s: wmean(s, v, des))
             a = t[t[cv] == "AVERAGE"].iloc[0]
             comp.append({"variable": lab, "group": glab, "est": a["est"], "se": a["se"], "n": a["n"]})
+        # by system: difference included - excluded with BRR SE
+        dd = d[d[v].notna()]
+        t = by_country(dd, cv, lambda s: wmean_diff(s, v, "_in", des) if s["_in"].nunique() == 2
+                       else {"est": np.nan, "se": np.nan, "n1": int(s["_in"].sum()), "n0": 0})
+        for _, x in t.iterrows():
+            comp_sys.append({"variable": lab, cv: x[cv], "diff_included_minus_excluded": x["est"],
+                             "se": x["se"], "p": x["p"], "n_included": x["n1"], "n_excluded": x["n0"]})
     comp = pd.DataFrame(comp)
+    comp.attrs["by_system"] = pd.DataFrame(comp_sys)
     # structural missingness (code 8 = not administered) in the raw items
     raw = staff[staff[cv].isin(df[cv].unique())]
     items = sorted({i for dom in cfg["domains"].values() for st in ("pre", "pd", "need") for i in dom[st]})
@@ -470,7 +700,8 @@ def reliability(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
             "5 items, S2PRONUR (A-D, F)": [f"ss2g30{c}" for c in "abcdf"],
             "3 items (A, D, F)": [f"ss2g30{c}" for c in "adf"]}
     rows = []
-    groups = list(df.groupby(cv)) + [("ALL", df)]
+    main = df[~df[cv].isin(cfg.raw.get("_insufficient", []))]
+    groups = list(df.groupby(cv)) + [("MAIN (11 systems)", main), ("ALL (14 systems)", df)]
     for c, g in groups:
         r = {cv: c, "n_staff": len(g)}
         for lab, it in sets.items():
@@ -506,7 +737,7 @@ def run(prep, cfg: Config, outdir: Path, models_dir: Path) -> dict[str, pd.DataF
     rows += key_models(df, cfg, des, "R13 within-system standardisation",
                        outcomes={"se_zw": OUTCOMES["se_z"], "math_zw": OUTCOMES["math_z"],
                                  "dse_zw": OUTCOMES["dse_z"]})
-    # R18: M2 and M3 under the existing robustness specifications
+    # M2 and M3 under the robustness specifications R1-R4, R6 and R8
     m23 = lambda rr: [r for r in rr if r["model"] in ("M2", "M3")]  # noqa: E731
     cfg_na = copy.deepcopy(cfg)
     cfg_na.raw["coding"]["logical_na_as_no"] = False
@@ -522,9 +753,22 @@ def run(prep, cfg: Config, outdir: Path, models_dir: Path) -> dict[str, pd.DataF
     for c in [c for c in d8.columns if c.startswith("cov_") and not c.startswith("cov_x_")]:
         d8[c] = d8[c].fillna(-1)
     rows += m23(key_models(d8, cfg, des, "R8 missing controls as a category"))
+    # R15-R18
+    rows += need_all_six(df, cfg, des)
+    ipw_rows, ipw_diag = ipw_models(df, cfg, des)
+    rows += ipw_rows
+    res["ipw_diagnostics"] = ipw_diag
+    d17 = df[~df[cv].isin(["ISR", "COL"])]
+    rows += key_models(d17, cfg, des, "R17 without Israel and Colombia")
+    rows += need_models(d17, cfg, des, "R17 without Israel and Colombia")
+    d18 = senate_full_sample(df, cfg, des)
+    rows += key_models(d18, cfg, des, "R18 senate weights on the whole sample", senate_rescale=False)
+    rows += need_models(d18, cfg, des, "R18 senate weights on the whole sample", senate_rescale=False)
     key = pd.DataFrame(rows)
     key.to_csv(outdir / "sensitivity_long.csv", index=False)
     res["long"] = key
+    res["profile_contrasts"] = profile_contrasts(df, cfg, des)
+    res["prep_pd_shares"], res["prep_pd_models"] = prep_pd_groups(df, cfg, des)
 
     res["r11"] = r11(df, cfg, des)
     res["r11_fdr"] = r11_family(df, cfg, des, models_dir)
@@ -537,11 +781,16 @@ def run(prep, cfg: Config, outdir: Path, models_dir: Path) -> dict[str, pd.DataF
     res["paired"] = paired_differences(df, cfg, des)
     cov, comp = missing_patterns(df, prep.staff, cfg, des)
     res["coverage"], res["included_excluded"] = cov, comp
+    res["included_excluded_by_system"] = comp.attrs["by_system"]
     res["structural_missing"] = cov.attrs["structural"]
     res["fdr_family"] = fdr_family(models_dir)
     res["reliability"] = reliability(prep.df, cfg)
+    from . import survey
+    if survey.CONVERGENCE:
+        res["convergence_logit"] = pd.DataFrame(survey.CONVERGENCE)
     for k, v in res.items():
         if k == "long":
             continue
+        v.attrs = {}
         v.to_csv(outdir / f"{k}.csv", index=(k == "corr"))
     return res

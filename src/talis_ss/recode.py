@@ -55,10 +55,11 @@ def _wz(s: pd.Series, w: pd.Series, group: pd.Series | None = None,
         ref: pd.Series | None = None) -> pd.Series:
     """z-score. Mean and SD come from the reference rows (ref, default all rows).
     With group, the weights are rescaled so that every system has the same total weight
-    among the rows with a valid value (senate weights), as in the pooled models; the SD
-    unit is then the pooled within-population SD of the main-analysis systems with every
-    system counted equally, and does not depend on population size or on systems outside
-    the main analysis."""
+    among the rows with a valid value (senate weights), as in the pooled models. The mean is
+    the grand mean of the main-analysis systems and the SD is the total SD around that grand
+    mean (it includes differences between systems as well as within them), with every system
+    counted equally; it does not depend on population size or on systems outside the main
+    analysis. Within-system standardisation is sensitivity analysis R13."""
     ok = s.notna() & w.notna()
     if ref is not None:
         ok &= ref.astype(bool)

@@ -44,6 +44,7 @@ def prepare(cfg: Config, staff_all: pd.DataFrame | None = None,
     if leaders is not None:
         staff = io.merge_leader(staff, leaders, cfg)
     des = Design(d["staff_weight"], rep_cols(staff, d["staff_rep_prefix"]), d["fay_k"])
+    survey.DEFAULT_VARIANCE = cfg["analysis"].get("variance", "by_system")
 
     # Systems with adjudication rating "insufficient" (0) are kept out of the average, as in OECD
     # reporting. The main analysis (average, pooled models) excludes them; R6 uses all systems.
@@ -101,9 +102,16 @@ def run(cfg: Config, staff_all: pd.DataFrame | None = None,
                     quality=res.get("quality"), robust=res.get("robust"))
     if all(k in res for k in ("quality", "desc", "models")):
         publication.run(cfg, out)
+    if survey.CONVERGENCE:
+        conv = pd.DataFrame(survey.CONVERGENCE)
+        (out / "quality").mkdir(parents=True, exist_ok=True)
+        conv.to_csv(out / "quality" / "convergence_logit.csv", index=False)
+        log.info("Logit fits: %d models, %d replicate fits did not converge",
+                 len(conv), int(conv["replicates_not_converged"].sum()))
     meta = {"n_staff": len(P.df), "n_systems": int(P.df[cv].nunique()),
             "n_staff_main": len(P.df_main), "n_systems_main": int(P.df_main[cv].nunique()),
             "excluded_from_main": P.insufficient, "n_replicates": P.des.G, "fay_k": P.des.k,
+            "variance_pooled_models": survey.DEFAULT_VARIANCE,
             "unresolved_vars": cfg.unresolved(), "seconds": round(time.time() - t0, 1)}
     (out / "run_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     log.info("Done in %.0f s -> %s", meta["seconds"], out)

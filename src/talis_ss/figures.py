@@ -195,36 +195,83 @@ def fig7_need_by_pre(nbp: pd.DataFrame, cfg: Config, outdir: Path) -> Path:
     return _save(fig, outdir, 7)
 
 
-def fig8_forest(pooled: pd.DataFrame, outdir: Path) -> Path:
+def _stars(q: float) -> str:
+    if not np.isfinite(q):
+        return ""
+    return "***" if q < 0.001 else "**" if q < 0.01 else "*" if q < 0.05 else ""
+
+
+def fig8_forest(pooled: pd.DataFrame, outdir: Path, contrasts: pd.DataFrame | None = None) -> Path:
+    """Panel A: M1 coefficients of the six exposures; panel B: M2 contrasts of preparation in all
+    three domains against none, one and two domains. 95% CI from BRR SE; stars mark
+    Benjamini-Hochberg q-values in the pooled family of 79 tests."""
     m = pooled[(pooled["model"] == "M1_domains") & pooled["term"].isin(TERM)]
     outs = list(m["outcome"].unique())
-    fig, axes = plt.subplots(1, len(outs), figsize=(4 * len(outs), 3), sharey=True, squeeze=False)
-    for ax, o in zip(axes[0], outs):
+    nrow = 2 if contrasts is not None and len(contrasts) else 1
+    fig, axes = plt.subplots(nrow, len(outs), figsize=(4 * len(outs), 3 + 1.9 * (nrow - 1)),
+                             squeeze=False, gridspec_kw={"height_ratios": [6, 3][:nrow]})
+    for j, o in enumerate(outs):
+        ax = axes[0, j]
         sub = m[m["outcome"] == o].set_index("term").reindex(list(TERM)).dropna(subset=["coef"])
         y = np.arange(len(sub))[::-1]
         ax.errorbar(sub["coef"], y, xerr=1.96 * sub["se"], fmt="o", color="#1565C0", capsize=2, ms=4)
+        for yy, (_, r) in zip(y, sub.iterrows()):
+            ax.annotate(_stars(r["q_fdr"]), (r["coef"] + 1.96 * r["se"], yy), xytext=(3, -1),
+                        textcoords="offset points", va="center", fontsize=8)
         ax.axvline(0, color="grey", lw=0.8, ls="--")
-        ax.set_yticks(y, [TERM[t] for t in sub.index])
-        ax.set_title(o)
-        ax.set_xlabel("Coefficient, SD units (95% CI)")
+        ax.set_yticks(y, [TERM[t] for t in sub.index] if j == 0 else [""] * len(y))
+        olab = "General self-efficacy (z)" if o.startswith("Self-efficacy") else o
+        ax.set_title(olab)
+        ax.set_xlabel("M1 coefficient, SD units (95% CI)")
+        ax.margins(x=0.12)
+        if nrow == 2:
+            c = contrasts[contrasts["outcome"] == o].set_index("contrast").reindex(["3 vs 0", "3 vs 1", "3 vs 2"])
+            ax2 = axes[1, j]
+            y2 = np.arange(len(c))[::-1]
+            ax2.errorbar(c["est"], y2, xerr=1.96 * c["se"], fmt="s", color="#2E7D32", capsize=2, ms=4)
+            for yy, (_, r) in zip(y2, c.iterrows()):
+                ax2.annotate(_stars(r["q_fdr"]), (r["est"] + 1.96 * r["se"], yy), xytext=(3, -1),
+                             textcoords="offset points", va="center", fontsize=8)
+            ax2.axvline(0, color="grey", lw=0.8, ls="--")
+            ax2.set_yticks(y2, ["All three vs none", "All three vs one", "All three vs two"] if j == 0 else [""] * 3)
+            ax2.set_ylim(-0.6, 2.6)
+            ax2.set_title(f"{olab}: all three domains vs fewer (M2)", fontsize=9)
+            ax2.set_xlabel("M2 contrast, SD units (95% CI)")
+            ax2.margins(x=0.12)
+    fig.tight_layout()
+    if nrow == 2:
+        for ax, lab in ((axes[0, 0], "A"), (axes[1, 0], "B")):
+            ax.text(-0.42, 1.06, lab, transform=ax.transAxes, fontsize=12, fontweight="bold")
     return _save(fig, outdir, 8)
 
 
 def fig9_by_system(bc: pd.DataFrame, cfg: Config, outdir: Path) -> Path:
+    """System-specific M1 coefficients of the three preparation domains for general
+    self-efficacy (top row) and self-efficacy in using digital tools (bottom row); filled markers:
+    q < 0.05 within the outcome family."""
     cv = cfg.design["country_var"]
-    b = bc[(bc["outcome"] == "se_z") & bc["term"].str.startswith("pre_")].copy()
-    b["name"] = b[cv].map(cfg.names())
     terms = ["pre_eco", "pre_digital", "pre_content"]
-    fig, axes = plt.subplots(1, 3, figsize=(11, 0.3 * b[cv].nunique() + 1.5), sharey=True)
+    outs = [("se_z", "general self-efficacy"), ("dse_z", "digital self-efficacy")]
+    b = bc[bc["outcome"].isin([o for o, _ in outs]) & bc["term"].isin(terms)].copy()
+    b["name"] = b[cv].map(cfg.names())
     order = sorted(b["name"].unique())
-    for ax, t in zip(axes, terms):
-        sub = b[b["term"] == t].set_index("name").reindex(order)
-        y = np.arange(len(order))[::-1]
-        ax.errorbar(sub["coef"], y, xerr=1.96 * sub["se"], fmt="o", ms=3, capsize=2, color=COLORS[t[4:]])
-        ax.axvline(0, color="grey", lw=0.8, ls="--")
-        ax.set_yticks(y, order, fontsize=7)
-        ax.set_title(TERM[t])
-        ax.set_xlabel("Coefficient on self-efficacy, SD (95% CI)")
+    fig, axes = plt.subplots(2, 3, figsize=(11, 2 * (0.3 * len(order) + 1.2)), sharey=True)
+    for i, (o, olab) in enumerate(outs):
+        for ax, t in zip(axes[i], terms):
+            sub = b[(b["term"] == t) & (b["outcome"] == o)].set_index("name").reindex(order)
+            y = np.arange(len(order))[::-1]
+            col = COLORS[t[4:]]
+            ax.errorbar(sub["coef"], y, xerr=1.96 * sub["se"], fmt="none", capsize=2, color=col)
+            sig = sub["q_fdr"] < 0.05
+            ax.scatter(sub["coef"][sig], y[sig.to_numpy()], s=14, color=col, zorder=3)
+            ax.scatter(sub["coef"][~sig], y[~sig.to_numpy()], s=14, facecolor="white", edgecolor=col, zorder=3)
+            ax.axvline(0, color="grey", lw=0.8, ls="--")
+            ax.set_yticks(y, order, fontsize=7)
+            ax.set_title(f"{TERM[t]}: {olab}", fontsize=9)
+            if t == "pre_eco":
+                ax.text(-0.42, 1.04, "AB"[i], transform=ax.transAxes, fontsize=12, fontweight="bold")
+            ax.set_xlabel(f"Coefficient on {olab}, SD (95% CI)")
+    fig.tight_layout()
     return _save(fig, outdir, 9)
 
 
@@ -259,7 +306,7 @@ def run(desc: dict, mod: dict, cfg: Config, outdir: Path, quality: dict | None =
     fig5_average(desc["shares"], cfg, outdir)
     fig6_profiles(desc["profiles_pre"], cfg, outdir)
     fig7_need_by_pre(desc["need_by_pre"], cfg, outdir)
-    fig8_forest(mod["pooled"], outdir)
+    fig8_forest(mod["pooled"], outdir, mod.get("contrasts"))
     if "by_country" in mod and len(mod["by_country"]):
         fig9_by_system(mod["by_country"], cfg, outdir)
     if robust is not None:

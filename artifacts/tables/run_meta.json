@@ -10,6 +10,7 @@
   ],
   "n_replicates": 92,
   "fay_k": 0.5,
+  "variance_pooled_models": "by_system",
   "unresolved_vars": [],
-  "seconds": 48.5
+  "seconds": 141.1
 }
