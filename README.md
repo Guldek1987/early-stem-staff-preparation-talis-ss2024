@@ -146,7 +146,7 @@ Full per-system tables are in `artifacts/tables/descriptives/` and `artifacts/ta
 ├── environment.yml              Conda environment used for all runs
 ├── requirements-lock.txt        Exact package versions
 ├── dataset/                     Data sources, file manifest with SHA-256, variable map, download instructions
-├── notebooks/                   Six executed notebooks with stored outputs
+├── notebooks/                   Seven executed notebooks with stored outputs
 ├── src/talis_ss/                Survey estimation, recoding, models, robustness, publication tables and figures
 ├── scripts/
 │   ├── download_data.py         Downloads and verifies the OECD files
@@ -175,8 +175,9 @@ Publication table files keep the pipeline numbering: `table1_sample` = article T
 | `04_regression_models` | Pooled models M1-M6, contrasts for all three domains, digital self-efficacy (H5), system-specific models |
 | `05_robustness_checks` | Specifications R0-R8, leave-one-system-out stability |
 | `06_publication_tables_and_figures` | Tables 1-5 and Figures 1-10 from saved outputs |
+| `07_sensitivity_contrasts_and_invariance` | R9-R18, R11 for all 79 tests, profile contrasts, preparation × PD groups, IPW, measurement invariance (MGCFA), diagnostics |
 
-The sensitivity analyses R9-R18, the Wald tests, the profile and preparation × PD contrasts, the measurement-invariance models and the diagnostics are run by `scripts/run_sensitivity.py` (about four minutes) and are not part of the notebooks. The notebooks were executed before the revision; their stored outputs show the joint-replicate standard errors of the first version, while `scripts/run_analysis.py` and the CSV files in `artifacts/tables/` give the current (by-system) results used in the article.
+The sensitivity analyses R9-R18, the Wald tests, the profile and preparation × PD contrasts, the measurement-invariance models and the diagnostics are run by `scripts/run_sensitivity.py` (about four minutes) and are not part of the notebooks. Notebook `07_sensitivity_contrasts_and_invariance` runs the same code and shows its results.
 
 Figure files and the numbering in the article:
 
@@ -202,7 +203,7 @@ Figure files and the numbering in the article:
 conda env create -f environment.yml
 conda activate talis-ss2024
 python scripts/download_data.py      # downloads to data/raw/ and checks SHA-256
-jupyter lab                          # run notebooks 01 to 06 in order
+jupyter lab                          # run notebooks 01 to 07 in order
 ```
 
 Or run the pipeline without notebooks:
